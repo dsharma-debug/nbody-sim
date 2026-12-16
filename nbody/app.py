@@ -4,6 +4,7 @@ import pygame
 from nbody.camera import Camera
 from nbody.integrators import euler
 from nbody.state import SimState
+from nbody.trails import Trails                                    # STEP 7
 
 WIDTH, HEIGHT = 1200, 800
 BG_COLOR = (10, 10, 20)
@@ -15,6 +16,13 @@ MAX_STEPS_PER_FRAME = 200   # cap to avoid the "spiral of death"
 NEW_BODY_MASS = 5.0         # STEP 6: mass of bodies placed with the mouse
 DRAG_VELOCITY_SCALE = 0.05  # STEP 6: velocity per world unit of drag
 ARROW_COLOR = (120, 200, 255)  # STEP 6
+TRAIL_LENGTH = 300          # STEP 7: snapshots kept per body
+TRAIL_EVERY = 4             # STEP 7: record a snapshot every 4 physics steps (= 2 time units)
+TRAIL_COLOR = (80, 90, 140)    # STEP 7
+HUD_COLOR = (220, 220, 230)    # STEP 7
+HELP_COLOR = (120, 120, 150)   # STEP 7
+HELP_TEXT = ("Space: pause   N: step   R: reset   Up/Down: speed   "
+             "T: trails on/off   C: clear trails   Drag: add body   Esc: quit")  # STEP 7
 
 
 def body_radius(mass):                                             # STEP 6
@@ -26,6 +34,8 @@ class App:
     def __init__(self):
         pygame.init()
         self.screen = pygame.display.set_mode((WIDTH, HEIGHT))
+        pygame.display.set_caption("N-Body Simulator")             # STEP 7: info moved to HUD
+        self.font = pygame.font.Font(None, 22)                     # STEP 7: default font, 22 px
         self.clock = pygame.time.Clock()
         self.running = True
 
@@ -34,6 +44,9 @@ class App:
         self.paused = False                 # STEP 5
         self.time_scale = TIME_SCALE        # STEP 5: current speed, changed by arrow keys
         self.drag_start = None              # STEP 6: world point where a mouse drag began
+        self.trails = Trails(TRAIL_LENGTH)  # STEP 7
+        self.show_trails = True             # STEP 7
+        self.integrator_name = "Forward Euler"  # STEP 7: shown in HUD (switchable in Step 9)
         self.load_scenario()                # STEP 5: body setup moved into its own method
 
     def load_scenario(self):                                       # STEP 5 (new method)
@@ -45,6 +58,8 @@ class App:
         p_total = self.state.mass @ self.state.vel        # total momentum
         self.state.vel -= p_total / self.state.mass.sum() # center-of-mass frame
         self.accumulator = 0.0
+        self.step_count = 0                               # STEP 7: physics steps since reset
+        self.trails.clear()                               # STEP 7
 
     def run(self):
         while self.running:
@@ -71,6 +86,10 @@ class App:
                     self.time_scale = max(self.time_scale / 2, TIME_SCALE / 16)
                 elif event.key == pygame.K_n and self.paused:
                     self.step_physics()                            # single step while paused
+                elif event.key == pygame.K_t:                      # STEP 7
+                    self.show_trails = not self.show_trails
+                elif event.key == pygame.K_c:                      # STEP 7
+                    self.trails.clear()
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:   # STEP 6
                 self.drag_start = self.camera.screen_to_world(event.pos)
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:     # STEP 6
@@ -96,18 +115,41 @@ class App:
         s = self.state
         s.pos, s.vel = euler(s.pos, s.vel, s.mass, PHYSICS_DT)
         s.time += PHYSICS_DT
+        self.step_count += 1                                       # STEP 7
+        if self.step_count % TRAIL_EVERY == 0:                     # STEP 7
+            self.trails.record(s.pos)
 
     def draw(self):
         self.screen.fill(BG_COLOR)
+        self.draw_trails()                                         # STEP 7: under the bodies
         self.draw_bodies()
         self.draw_drag_arrow()                                     # STEP 6
-        fps = self.clock.get_fps()
-        speed = self.time_scale / TIME_SCALE                       # STEP 5
-        status = " | PAUSED" if self.paused else ""                # STEP 5
-        pygame.display.set_caption(                                # STEP 5
-            f"N-Body Simulator | {fps:.0f} FPS | speed x{speed:g} | t = {self.state.time:.0f}{status}"
-        )
+        self.draw_hud()                                            # STEP 7: on top of everything
         pygame.display.flip()
+
+    def draw_trails(self):                                         # STEP 7 (new method)
+        if not self.show_trails or self.trails.count < 2:
+            return
+        pts = self.camera.world_to_screen(self.trails.ordered())   # (T, N, 2) pixels, one call
+        for i in range(pts.shape[1]):
+            body_pts = pts[:, i]
+            body_pts = body_pts[~np.isnan(body_pts[:, 0])]         # skip never-filled slots
+            if len(body_pts) >= 2:
+                pygame.draw.aalines(self.screen, TRAIL_COLOR, False, body_pts.tolist())
+
+    def draw_hud(self):                                            # STEP 7 (new method)
+        lines = [
+            f"FPS: {self.clock.get_fps():.0f}",
+            f"Bodies: {self.state.n}",
+            f"Integrator: {self.integrator_name}",
+            f"dt: {PHYSICS_DT:g}    speed: x{self.time_scale / TIME_SCALE:g}",
+            f"t = {self.state.time:.0f}",
+        ]
+        if self.paused:
+            lines.append("PAUSED")
+        for i, text in enumerate(lines):
+            self.screen.blit(self.font.render(text, True, HUD_COLOR), (10, 10 + 20 * i))
+        self.screen.blit(self.font.render(HELP_TEXT, True, HELP_COLOR), (10, HEIGHT - 26))
 
     def draw_bodies(self):
         screen_pos = self.camera.world_to_screen(self.state.pos)

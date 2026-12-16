@@ -2,7 +2,7 @@ import numpy as np
 import pygame
 
 from nbody.camera import Camera
-from nbody.integrators import euler
+from nbody.integrators import INTEGRATORS                         # STEP 9: was "euler"
 from nbody.physics import angular_momentum, momentum, total_energy  # STEP 8
 from nbody.state import SimState
 from nbody.trails import Trails                                    # STEP 7
@@ -22,8 +22,9 @@ TRAIL_EVERY = 4             # STEP 7: record a snapshot every 4 physics steps (=
 TRAIL_COLOR = (80, 90, 140)    # STEP 7
 HUD_COLOR = (220, 220, 230)    # STEP 7
 HELP_COLOR = (120, 120, 150)   # STEP 7
-HELP_TEXT = ("Space: pause   N: step   R: reset   Up/Down: speed   "
-             "T: trails on/off   C: clear trails   Drag: add body   Esc: quit")  # STEP 7
+HELP_TEXT = ("Space: pause   N: step   R: reset   Up/Down: speed   I: integrator   "
+             "T: trails   C: clear trails   Drag: add body   Esc: quit")  # STEP 7, I added in STEP 9
+DEFAULT_INTEGRATOR = 2      # STEP 9: index into INTEGRATORS (2 = Velocity Verlet)
 
 
 def body_radius(mass):                                             # STEP 6
@@ -35,7 +36,10 @@ def relative_change(now, ref):                                     # STEP 8
     """(now - ref) / |ref| as a signed percentage string, e.g. '+0.0123 %'."""
     if abs(ref) < 1e-12:
         return "n/a"            # reference is ~0: a relative change is meaningless
-    return f"{100 * (now - ref) / abs(ref):+.4f} %"
+    pct = 100 * (now - ref) / abs(ref)
+    if abs(pct) < 0.01:         # STEP 9: tiny errors (Verlet, RK4) in scientific notation
+        return f"{pct:+.2e} %"
+    return f"{pct:+.4f} %"
 
 
 class App:
@@ -54,8 +58,13 @@ class App:
         self.drag_start = None              # STEP 6: world point where a mouse drag began
         self.trails = Trails(TRAIL_LENGTH)  # STEP 7
         self.show_trails = True             # STEP 7
-        self.integrator_name = "Forward Euler"  # STEP 7: shown in HUD (switchable in Step 9)
-        self.load_scenario()                # STEP 5: body setup moved into its own method
+        self.set_integrator(DEFAULT_INTEGRATOR)  # STEP 9: was a fixed "Forward Euler" label
+        self.load_scenario()
+
+    def set_integrator(self, index):                               # STEP 9 (new method)
+        """Select INTEGRATORS[index]; wraps around so the I key can cycle."""
+        self.integrator_index = index % len(INTEGRATORS)
+        self.integrator_name, self.integrator = INTEGRATORS[self.integrator_index]                # STEP 5: body setup moved into its own method
 
     def load_scenario(self):                                       # STEP 5 (new method)
         """Clear all bodies and set up the starting ones. Used at startup and on reset."""
@@ -105,6 +114,9 @@ class App:
                     self.show_trails = not self.show_trails
                 elif event.key == pygame.K_c:                      # STEP 7
                     self.trails.clear()
+                elif event.key == pygame.K_i:                      # STEP 9: cycle integrator
+                    self.set_integrator(self.integrator_index + 1)
+                    self.reset_baselines()  # measure the NEW method's drift from this moment
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:   # STEP 6
                 self.drag_start = self.camera.screen_to_world(event.pos)
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:     # STEP 6
@@ -129,7 +141,7 @@ class App:
 
     def step_physics(self):
         s = self.state
-        s.pos, s.vel = euler(s.pos, s.vel, s.mass, PHYSICS_DT)
+        s.pos, s.vel = self.integrator(s.pos, s.vel, s.mass, PHYSICS_DT)  # STEP 9
         s.time += PHYSICS_DT
         self.step_count += 1                                       # STEP 7
         if self.step_count % TRAIL_EVERY == 0:                     # STEP 7

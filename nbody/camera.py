@@ -13,4 +13,8 @@ class Camera:
         """world: shape (2,) or (N, 2). Returns pixel coordinates, same shape."""
         offset = (world - self.center) * self.scale
         return self.half + offset * np.array([1, -1])
-    
+
+    def screen_to_world(self, screen):                             # STEP 6
+        """Inverse of world_to_screen. screen: pixel coords, shape (2,) or (N, 2)."""
+        offset = (np.asarray(screen, dtype=float) - self.half) * np.array([1, -1])
+        return self.center + offset / self.scale

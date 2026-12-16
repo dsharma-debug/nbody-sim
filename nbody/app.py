@@ -3,6 +3,7 @@ import pygame
 
 from nbody.camera import Camera
 from nbody.integrators import euler
+from nbody.physics import angular_momentum, momentum, total_energy  # STEP 8
 from nbody.state import SimState
 from nbody.trails import Trails                                    # STEP 7
 
@@ -28,6 +29,13 @@ HELP_TEXT = ("Space: pause   N: step   R: reset   Up/Down: speed   "
 def body_radius(mass):                                             # STEP 6
     """Drawn radius in pixels: proportional to mass^(1/3), at least 2 px."""
     return np.maximum(2, 2 * np.cbrt(mass))
+
+
+def relative_change(now, ref):                                     # STEP 8
+    """(now - ref) / |ref| as a signed percentage string, e.g. '+0.0123 %'."""
+    if abs(ref) < 1e-12:
+        return "n/a"            # reference is ~0: a relative change is meaningless
+    return f"{100 * (now - ref) / abs(ref):+.4f} %"
 
 
 class App:
@@ -60,6 +68,13 @@ class App:
         self.accumulator = 0.0
         self.step_count = 0                               # STEP 7: physics steps since reset
         self.trails.clear()                               # STEP 7
+        self.reset_baselines()                            # STEP 8
+
+    def reset_baselines(self):                                     # STEP 8 (new method)
+        """Remember E and L right now; the HUD shows drift relative to these."""
+        s = self.state
+        self.energy0 = total_energy(s.pos, s.vel, s.mass)
+        self.ang_mom0 = angular_momentum(s.pos, s.vel, s.mass)
 
     def run(self):
         while self.running:
@@ -98,6 +113,7 @@ class App:
                     vel = (end - self.drag_start) * DRAG_VELOCITY_SCALE
                     self.state.add_body(self.drag_start, vel, NEW_BODY_MASS)
                     self.drag_start = None
+                    self.reset_baselines()  # STEP 8: a new body changes E and L for real
 
     def update(self, frame_dt):
         if self.paused:                                            # STEP 5
@@ -144,6 +160,14 @@ class App:
             f"Integrator: {self.integrator_name}",
             f"dt: {PHYSICS_DT:g}    speed: x{self.time_scale / TIME_SCALE:g}",
             f"t = {self.state.time:.0f}",
+        ]
+        s = self.state                                             # STEP 8: conservation checks
+        energy = total_energy(s.pos, s.vel, s.mass)
+        p = momentum(s.vel, s.mass)
+        lines += [
+            f"Energy error: {relative_change(energy, self.energy0)}",
+            f"Ang. mom. error: {relative_change(angular_momentum(s.pos, s.vel, s.mass), self.ang_mom0)}",
+            f"|P|: {np.hypot(p[0], p[1]):.2e}",
         ]
         if self.paused:
             lines.append("PAUSED")

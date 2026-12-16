@@ -29,3 +29,40 @@ def accelerations(pos, mass, G=G, eps=SOFTENING):
     np.fill_diagonal(dist2, np.inf)                     # self-pairs: 1/inf -> 0 contribution
     weights = mass[np.newaxis, :] * dist2**-1.5         # (N, N): m_j / d_ij^3
     return G * np.sum(weights[:, :, np.newaxis] * r, axis=1)   # sum over j -> (N, 2)
+
+# ---------------------------------------------------------------- STEP 8
+# Conserved quantities. Exact physics keeps all of these constant, so any
+# change over time is numerical error from the integrator.
+
+def kinetic_energy(vel, mass):
+    """KE = 1/2 * sum_i m_i |v_i|^2"""
+    return 0.5 * np.sum(mass * np.sum(vel**2, axis=1))
+
+
+def potential_energy(pos, mass, G=G, eps=SOFTENING):
+    """Softened PE = -G * sum_{i<j} m_i m_j / sqrt(|r_ij|^2 + eps^2).
+
+    Uses the SAME softening as accelerations(), so the force is exactly
+    minus the gradient of this energy (tested in test_physics.py).
+    """
+    r = pos[np.newaxis, :, :] - pos[:, np.newaxis, :]
+    dist = np.sqrt(np.sum(r**2, axis=-1) + eps**2)       # (N, N)
+    np.fill_diagonal(dist, np.inf)                       # no self-energy
+    pair = mass[:, np.newaxis] * mass[np.newaxis, :] / dist
+    return -0.5 * G * np.sum(pair)                       # 0.5: each pair counted twice
+
+
+def total_energy(pos, vel, mass, G=G, eps=SOFTENING):
+    return kinetic_energy(vel, mass) + potential_energy(pos, mass, G, eps)
+
+
+def momentum(vel, mass):
+    """Total linear momentum P = sum_i m_i v_i, shape (2,)."""
+    return mass @ vel
+
+
+def angular_momentum(pos, vel, mass):
+    """Total angular momentum about the origin (z-component in 2D):
+    L = sum_i m_i (x_i * vy_i - y_i * vx_i)
+    """
+    return np.sum(mass * (pos[:, 0] * vel[:, 1] - pos[:, 1] * vel[:, 0]))

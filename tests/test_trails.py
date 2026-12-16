@@ -40,3 +40,12 @@ def test_clear():
     t.record(snapshot(0))
     t.clear()
     assert t.count == 0
+
+
+def test_remove_drops_merged_columns():                 # STEP 10
+    t = Trails(length=4)
+    t.record(snapshot(0, n=3))
+    t.remove(np.array([True, False, True]))            # body 1 merged away
+    out = t.ordered()
+    assert out.shape == (1, 2, 2)
+    np.testing.assert_array_equal(out[0, :, 1], [0, 2])  # bodies 0 and 2 kept, in order

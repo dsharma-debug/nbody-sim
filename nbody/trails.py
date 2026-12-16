@@ -21,17 +21,19 @@ class Trails:
     def record(self, pos):
         """Store one snapshot of all positions, overwriting the oldest when full."""
         n = len(pos)
-        if n != self.buf.shape[1]:
-            # Bodies were added: widen the buffer; new columns start as NaN.
-            # (Bodies are only ever appended for now; Step 10's merging will
-            #  need a proper remove.)
+        if n > self.buf.shape[1]:
+            # Bodies were added at the end: widen the buffer; new columns start as NaN.
+            # (Removed bodies are handled by remove(), called before this.)
             new_buf = np.full((self.length, n, 2), np.nan)
-            keep = min(n, self.buf.shape[1])
-            new_buf[:, :keep] = self.buf[:, :keep]
+            new_buf[:, :self.buf.shape[1]] = self.buf
             self.buf = new_buf
         self.buf[self.head] = pos
         self.head = (self.head + 1) % self.length
         self.count = min(self.count + 1, self.length)
+
+    def remove(self, keep):                                        # STEP 10
+        """Drop the trails of merged-away bodies. keep: bool mask over current bodies."""
+        self.buf = self.buf[:, keep]
 
     def ordered(self):
         """Recorded snapshots, oldest first: shape (count, N, 2)."""

@@ -18,3 +18,17 @@ class Camera:
         """Inverse of world_to_screen. screen: pixel coords, shape (2,) or (N, 2)."""
         offset = (np.asarray(screen, dtype=float) - self.half) * np.array([1, -1])
         return self.center + offset / self.scale
+
+    def zoom_at(self, screen_point, factor, min_scale=0.05, max_scale=50.0):   # STEP 10
+        """Zoom by `factor`, keeping the world point under `screen_point` fixed.
+
+        Remember which world point is under the cursor, change the scale, then
+        shift the centre by however far that point moved.
+        """
+        anchor = self.screen_to_world(screen_point)
+        self.scale = float(np.clip(self.scale * factor, min_scale, max_scale))
+        self.center = self.center + anchor - self.screen_to_world(screen_point)
+
+    def pan_pixels(self, dx, dy):                                  # STEP 10
+        """Move the view by a mouse drag of (dx, dy) pixels: the scene follows the mouse."""
+        self.center = self.center - np.array([dx, -dy]) / self.scale

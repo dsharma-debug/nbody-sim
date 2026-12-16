@@ -2,8 +2,10 @@ import numpy as np
 import pygame
 
 from nbody.camera import Camera
+from nbody.collisions import merge_collisions, physical_radius    # STEP 10
 from nbody.integrators import INTEGRATORS                         # STEP 9: was "euler"
 from nbody.physics import angular_momentum, momentum, total_energy  # STEP 8
+from nbody.presets import PRESETS                                 # STEP 10
 from nbody.state import SimState
 from nbody.trails import Trails                                    # STEP 7
 
@@ -22,9 +24,17 @@ TRAIL_EVERY = 4             # STEP 7: record a snapshot every 4 physics steps (=
 TRAIL_COLOR = (80, 90, 140)    # STEP 7
 HUD_COLOR = (220, 220, 230)    # STEP 7
 HELP_COLOR = (120, 120, 150)   # STEP 7
-HELP_TEXT = ("Space: pause   N: step   R: reset   Up/Down: speed   I: integrator   "
-             "T: trails   C: clear trails   Drag: add body   Esc: quit")  # STEP 7, I added in STEP 9
+HELP_LINES = [                 # STEP 10: two lines now (was HELP_TEXT)
+    "Space: pause   N: step   R: reset   Up/Down: speed   I: integrator   "
+    "T: trails   C: clear trails   Esc: quit",
+    "1-4: scenarios   Left-drag: add body   Mouse wheel: zoom   Right-drag or WASD: pan",
+]
 DEFAULT_INTEGRATOR = 2      # STEP 9: index into INTEGRATORS (2 = Velocity Verlet)
+DEFAULT_PRESET = 1          # STEP 10: index into PRESETS (1 = Sun + planets)
+ZOOM_STEP = 1.1             # STEP 10: zoom factor per mouse-wheel notch
+PAN_SPEED = 600.0           # STEP 10: WASD pan speed, pixels per real second
+PRESET_KEYS = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2, pygame.K_4: 3}  # STEP 10
+AA_TRAIL_LIMIT = 50         # STEP 10: smooth trails only up to this many bodies
 
 
 def body_radius(mass):                                             # STEP 6
@@ -58,24 +68,26 @@ class App:
         self.drag_start = None              # STEP 6: world point where a mouse drag began
         self.trails = Trails(TRAIL_LENGTH)  # STEP 7
         self.show_trails = True             # STEP 7
-        self.set_integrator(DEFAULT_INTEGRATOR)  # STEP 9: was a fixed "Forward Euler" label
-        self.load_scenario()
+        self.set_integrator(DEFAULT_INTEGRATOR)  # STEP 9
+        self.preset_index = DEFAULT_PRESET  # STEP 10
+        self.load_scenario()                # STEP 5
 
     def set_integrator(self, index):                               # STEP 9 (new method)
         """Select INTEGRATORS[index]; wraps around so the I key can cycle."""
         self.integrator_index = index % len(INTEGRATORS)
-        self.integrator_name, self.integrator = INTEGRATORS[self.integrator_index]                # STEP 5: body setup moved into its own method
+        self.integrator_name, self.integrator = INTEGRATORS[self.integrator_index]
 
-    def load_scenario(self):                                       # STEP 5 (new method)
-        """Clear all bodies and set up the starting ones. Used at startup and on reset."""
-        self.state.clear()
-        self.state.add_body([0, 0], [0, 0], 1000)         # sun
-        self.state.add_body([100, 0], [0, 3.162], 1)      # inner planet, v = sqrt(1000/100)
-        self.state.add_body([-250, 0], [0, -2.0], 10)     # outer planet, v = sqrt(1000/250)
-        p_total = self.state.mass @ self.state.vel        # total momentum
-        self.state.vel -= p_total / self.state.mass.sum() # center-of-mass frame
+    def load_scenario(self):                                       # STEP 5, rewritten STEP 10
+        """Load the current preset from scratch. Used at startup, on R and on 1-4."""
+        name, build, scale = PRESETS[self.preset_index]
+        self.preset_name = name
+        self.state.clear()                                # also resets time to 0
+        self.state.pos, self.state.vel, self.state.mass = build()
+        self.camera.center = np.zeros(2)                  # STEP 10: reset the view too
+        self.camera.scale = scale
         self.accumulator = 0.0
         self.step_count = 0                               # STEP 7: physics steps since reset
+        self.merges = 0                                   # STEP 10: collisions since reset
         self.trails.clear()                               # STEP 7
         self.reset_baselines()                            # STEP 8
 
@@ -89,6 +101,7 @@ class App:
         while self.running:
             frame_dt = self.clock.tick(TARGET_FPS) / 1000.0
             self.handle_events()
+            self.pan_with_keys(frame_dt)                           # STEP 10: works while paused
             self.update(frame_dt)
             self.draw()
         pygame.quit()
@@ -103,6 +116,9 @@ class App:
                 elif event.key == pygame.K_SPACE:
                     self.paused = not self.paused
                 elif event.key == pygame.K_r:
+                    self.load_scenario()
+                elif event.key in PRESET_KEYS:                     # STEP 10: 1-4 pick a scenario
+                    self.preset_index = PRESET_KEYS[event.key]
                     self.load_scenario()
                 elif event.key == pygame.K_UP:
                     self.time_scale = min(self.time_scale * 2, TIME_SCALE * 16)
@@ -126,6 +142,18 @@ class App:
                     self.state.add_body(self.drag_start, vel, NEW_BODY_MASS)
                     self.drag_start = None
                     self.reset_baselines()  # STEP 8: a new body changes E and L for real
+            elif event.type == pygame.MOUSEWHEEL:                  # STEP 10: zoom at the cursor
+                self.camera.zoom_at(pygame.mouse.get_pos(), ZOOM_STEP ** event.y)
+            elif event.type == pygame.MOUSEMOTION and event.buttons[2]:       # STEP 10: right-drag
+                self.camera.pan_pixels(*event.rel)
+
+    def pan_with_keys(self, frame_dt):                             # STEP 10 (new method)
+        """WASD panning by POLLING: moves smoothly for as long as a key is held."""
+        keys = pygame.key.get_pressed()
+        dx = (keys[pygame.K_a] - keys[pygame.K_d]) * PAN_SPEED * frame_dt   # A: see more left
+        dy = (keys[pygame.K_w] - keys[pygame.K_s]) * PAN_SPEED * frame_dt   # W: see more up
+        if dx or dy:
+            self.camera.pan_pixels(dx, dy)
 
     def update(self, frame_dt):
         if self.paused:                                            # STEP 5
@@ -143,6 +171,12 @@ class App:
         s = self.state
         s.pos, s.vel = self.integrator(s.pos, s.vel, s.mass, PHYSICS_DT)  # STEP 9
         s.time += PHYSICS_DT
+        pos, vel, mass, keep = merge_collisions(s.pos, s.vel, s.mass)      # STEP 10
+        if not keep.all():
+            s.pos, s.vel, s.mass = pos, vel, mass
+            self.trails.remove(keep)     # drop merged-away bodies' trails, keep the rest aligned
+            self.merges += int((~keep).sum())
+            self.reset_baselines()       # a merge really changes E (and L): new reference
         self.step_count += 1                                       # STEP 7
         if self.step_count % TRAIL_EVERY == 0:                     # STEP 7
             self.trails.record(s.pos)
@@ -159,37 +193,55 @@ class App:
         if not self.show_trails or self.trails.count < 2:
             return
         pts = self.camera.world_to_screen(self.trails.ordered())   # (T, N, 2) pixels, one call
+        # STEP 10: anti-aliased lines look nicer but cost ~2.3x more; above
+        # AA_TRAIL_LIMIT bodies (the galaxy) plain lines keep the frame rate up.
+        draw_line = pygame.draw.aalines if pts.shape[1] <= AA_TRAIL_LIMIT else pygame.draw.lines
         for i in range(pts.shape[1]):
             body_pts = pts[:, i]
             body_pts = body_pts[~np.isnan(body_pts[:, 0])]         # skip never-filled slots
             if len(body_pts) >= 2:
-                pygame.draw.aalines(self.screen, TRAIL_COLOR, False, body_pts.tolist())
+                draw_line(self.screen, TRAIL_COLOR, False, body_pts.tolist())
 
     def draw_hud(self):                                            # STEP 7 (new method)
         lines = [
             f"FPS: {self.clock.get_fps():.0f}",
-            f"Bodies: {self.state.n}",
+            f"Scenario: {self.preset_name}",                       # STEP 10
+            f"Bodies: {self.state.n}    merges: {self.merges}",    # STEP 10: merges added
             f"Integrator: {self.integrator_name}",
             f"dt: {PHYSICS_DT:g}    speed: x{self.time_scale / TIME_SCALE:g}",
-            f"t = {self.state.time:.0f}",
+            f"t = {self.state.time:.0f}    zoom: {self.camera.scale:.2f} px/unit",  # STEP 10
         ]
         s = self.state                                             # STEP 8: conservation checks
         energy = total_energy(s.pos, s.vel, s.mass)
         p = momentum(s.vel, s.mass)
+        ang = angular_momentum(s.pos, s.vel, s.mass)
+        # STEP 10: some systems (the figure-eight) have total L = 0 exactly. Then a
+        # *relative* error divides rounding noise by ~0 and is meaningless, so show
+        # the absolute value instead. "~0" is judged against sum(m |x| |v|), the
+        # size L could have if all bodies' contributions lined up.
+        ang_scale = np.sum(s.mass * np.linalg.norm(s.pos, axis=1) * np.linalg.norm(s.vel, axis=1))
+        if abs(self.ang_mom0) < 1e-9 * ang_scale:
+            ang_text = f"Ang. mom.: {ang:+.2e}  (exactly 0 in theory)"
+        else:
+            ang_text = f"Ang. mom. error: {relative_change(ang, self.ang_mom0)}"
         lines += [
             f"Energy error: {relative_change(energy, self.energy0)}",
-            f"Ang. mom. error: {relative_change(angular_momentum(s.pos, s.vel, s.mass), self.ang_mom0)}",
+            ang_text,
             f"|P|: {np.hypot(p[0], p[1]):.2e}",
         ]
         if self.paused:
             lines.append("PAUSED")
         for i, text in enumerate(lines):
             self.screen.blit(self.font.render(text, True, HUD_COLOR), (10, 10 + 20 * i))
-        self.screen.blit(self.font.render(HELP_TEXT, True, HELP_COLOR), (10, HEIGHT - 26))
+        for i, text in enumerate(HELP_LINES):                      # STEP 10: two help lines
+            y = HEIGHT - 26 - 20 * (len(HELP_LINES) - 1 - i)
+            self.screen.blit(self.font.render(text, True, HELP_COLOR), (10, y))
 
     def draw_bodies(self):
         screen_pos = self.camera.world_to_screen(self.state.pos)
-        radii = body_radius(self.state.mass)                       # STEP 6: shared helper
+        # STEP 10: never draw a body smaller than its real collision size at this zoom
+        radii = np.maximum(body_radius(self.state.mass),
+                           physical_radius(self.state.mass) * self.camera.scale)
         for (x, y), r in zip(screen_pos, radii):
             pygame.draw.circle(self.screen, BODY_COLOR, (x, y), r)
 

@@ -91,3 +91,12 @@ PRESETS = [
     ("Figure-eight (3-body)", figure_eight, 2.5),
     ("Galaxy collision", galaxy_collision, 1.2),
 ]
+
+
+def big_galaxy_collision():                                        # STEP 13c
+    """The galaxy collision with 500 stars per galaxy (1002 bodies).
+    Too slow for smooth direct summation: press B in the app for Barnes-Hut."""
+    return galaxy_collision(n_stars=500, seed=1)
+
+
+PRESETS.append(("Big galaxy collision", big_galaxy_collision, 1.2))   # STEP 13c: key 5

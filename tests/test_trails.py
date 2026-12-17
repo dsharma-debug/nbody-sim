@@ -49,3 +49,13 @@ def test_remove_drops_merged_columns():                 # STEP 10
     out = t.ordered()
     assert out.shape == (1, 2, 2)
     np.testing.assert_array_equal(out[0, :, 1], [0, 2])  # bodies 0 and 2 kept, in order
+
+
+def test_remove_before_any_snapshot_and_with_unrecorded_bodies():   # STEP 13c bug fix
+    t = Trails(length=4)
+    t.remove(np.array([True, False, True]))            # merge before the first record
+    assert t.buf.shape[1] == 0
+    t.record(snapshot(0, n=2))                         # 2 bodies recorded...
+    t.remove(np.array([False, True, True]))            # ...3 exist (1 placed since): drop body 0
+    assert t.buf.shape[1] == 1
+    np.testing.assert_array_equal(t.ordered()[0, 0], [0, 1])   # old body 1 survives

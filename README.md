@@ -9,10 +9,11 @@ numerical study that measures **why** symplectic integrators beat Euler.
 **Highlights**
 
 - Vectorised O(N²) gravity with Plummer softening: **~65× faster** than the reference loop implementation.
+- **Vectorised Barnes–Hut tree code** (O(N log N)): **20× faster than the direct sum at N = 8,000**, with a controllable force error that scales as θ² (measured exponent 2.2).
 - Forward Euler, Symplectic Euler, Velocity Verlet and RK4, **switchable live**. The HUD shows each one's energy and angular-momentum drift in real time.
 - Measured convergence orders **0.99 / 1.00 / 2.00 / 3.94** (theory 1 / 1 / 2 / 4), plus energy-drift and work-precision studies.
 - Click-and-drag to launch bodies, momentum-conserving collisions, pan/zoom camera, trails, and four presets including the Chenciner–Montgomery figure-eight.
-- 35 unit tests. They check physics against hand calculations, force against the gradient of the potential (by finite differences), conservation laws, convergence orders, and that the figure-eight is periodic.
+- 52 unit tests. They check physics against hand calculations, force against the gradient of the potential (by finite differences), conservation laws, convergence orders, that the figure-eight is periodic, that Barnes–Hut at θ = 0 equals the direct sum exactly, and that its error follows the θ² law.
 
 ---
 
@@ -27,7 +28,8 @@ pip install -r requirements.txt
 
 python main.py                                # interactive simulator
 python -m pytest -v                           # run the test suite
-python -m analysis.integrator_study           # regenerate the figures below
+python -m analysis.integrator_study           # integrator figures
+python -m analysis.barnes_hut_benchmark       # Barnes–Hut figures
 ```
 
 The project uses [`pygame-ce`](https://pyga.me/), the maintained community
@@ -38,7 +40,8 @@ edition of Pygame. It ships wheels for new Python versions; the original
 
 | Input | Action |
 |---|---|
-| **1 – 4** | Scenario: two-body orbit, sun + planets, figure-eight, galaxy collision |
+| **1 – 5** | Scenario: two-body orbit, sun + planets, figure-eight, galaxy collision, big galaxy collision (1,002 bodies) |
+| **B** | Toggle forces: direct sum ↔ Barnes–Hut (θ = 0.5) |
 | **Left-drag** | Place a body; the drag arrow sets its velocity |
 | **Mouse wheel** | Zoom about the cursor |
 | **Right-drag** / **WASD** | Pan |
@@ -63,7 +66,8 @@ $$
 - **Units.** Simulation units with $G = 1$ and softening $\varepsilon = 1$.
 - **Softening.** Removes the $r \to 0$ singularity. The energy diagnostic uses the *same* softened potential, so the force is exactly $-\nabla U$; `test_force_is_minus_gradient_of_potential` verifies this numerically. Otherwise the HUD would report a fake "error" even for a perfect integrator.
 - **Diagnostics.** Total energy $E$, linear momentum $\mathbf P$ and angular momentum $L$ are conserved by the exact dynamics. Their drift is therefore a direct measure of numerical error. Placing a body or a collision genuinely changes $E$, so both reset the baseline.
-- **Collisions.** Bodies with $|\mathbf x_i - \mathbf x_j| < R_i + R_j$ (where $R \propto m^{1/3}$) merge at their centre of mass with the centre-of-mass velocity. This is perfectly inelastic: mass and momentum are conserved exactly, and the kinetic energy of the relative motion is lost.
+- **Collisions.** Bodies with $|\mathbf x_i - \mathbf x_j| < R_i + R_j$ (where $R \propto m^{1/3}$) merge at their centre of mass with the centre-of-mass velocity. This is perfectly inelastic: mass and momentum are conserved exactly, and the kinetic energy of the relative motion is lost. Candidate pairs come from **sweep and prune**: sort by x, and only bodies within $2R_{max}$ in x can touch. That keeps the check exact at about 1.5 ms for 1,002 bodies, versus about 25 ms all-pairs.
+- **Known modelling limitation.** In the galaxy presets the stars' collision radius is large compared with their spacing. Neighbouring stars on slightly different circular orbits slowly overtake each other and stick (a classic "sticky particle" artefact), so many star–star merges occur. The direct sum and Barnes–Hut agree on this (448 vs 461 merges by t = 200), so it comes from the collision model, not the numerics.
 
 ## Integrators
 
@@ -125,6 +129,44 @@ Plotting error against *cost* (force evaluations) is the fair comparison. To rea
 
 ---
 
+## Barnes–Hut tree code (O(N log N))
+
+Distant groups of bodies are replaced by a single point mass at their centre of mass. Space is recursively split into a **quadtree** (leaves hold ≤ 8 bodies), and a group is accepted when
+
+$$\frac{\text{side}}{d} < \theta ,$$
+
+where $d$ is the distance from the group's centre of mass to the nearest point of the target leaf's box.
+
+**Implementation: why it is fast in Python.** A textbook per-body recursive walk would be about 100× slower in pure Python and would lose to the NumPy direct sum. Instead:
+
+- **Tree order.** Bodies are reordered so every node owns a *contiguous slice*. A leaf's bodies are then a NumPy slice.
+- **Group walk, vectorised across leaves.** Each *leaf* walks the tree for all its bodies at once, and every leaf walks *simultaneously*. The frontier is an array of (leaf, node) pairs, each classified as accept, direct, or open with array operations. The only Python loop is over tree depth (about 15 levels).
+- **Scatter-add.** Far-field and near-field contributions are expanded into per-body pair lists (`np.repeat` and cumsum arithmetic) and accumulated with `np.bincount`.
+
+![Barnes-Hut scaling](figures/bh_scaling.png)
+
+| N | Direct | Barnes–Hut (θ = 0.5) | Speed-up |
+|---|---|---|---|
+| 1,000 | 45 ms | 20 ms | 2.2× |
+| 2,000 | 177 ms | 44 ms | 4.0× |
+| 4,000 | 749 ms | 97 ms | 7.7× |
+| 8,000 | 4,372 ms | 215 ms | **20×** |
+| 32,000 | (needs 16 GB) | 1,057 ms | — |
+
+Fitted slopes: direct **1.99** (theory 2), Barnes–Hut **1.13** (theory ~1). At N = 8,000 the direct sum sits above its N² line because its `(N, N, 2)` temporaries exceed 1 GB and it becomes memory-bound. The crossover is at N ≈ 350.
+
+![Barnes-Hut accuracy](figures/bh_accuracy.png)
+
+**Accuracy.** The median force error is 0.9 % at θ = 0.5 and falls as **θ^2.2**. This matches theory for a monopole expansion: about the centre of mass the dipole term vanishes, so the leading error is the quadrupole $\sim(s/d)^2$. θ trades accuracy for speed: θ = 0.15 gives 0.06 % error at 4.4× the cost of θ = 0.5.
+
+**Trade-offs worth knowing.**
+- **Momentum.** Barnes–Hut does not conserve momentum exactly, because body A may see body B's *group* while B sees A *individually*, so the forces are no longer equal and opposite. You can see it in the HUD: $|\mathbf P|$ grows to about $10^{-1}$ instead of staying at $10^{-12}$.
+- **Live app.** With 1,002 bodies, the app runs at about 5 FPS with the direct sum and about 10 FPS with Barnes–Hut. Above 500 bodies, trails are switched off and the O(N²) energy diagnostic is refreshed every 15 frames.
+
+![Big galaxy collision with Barnes-Hut](figures/screenshot_big_galaxy.png)
+
+---
+
 ## Design decisions
 
 - **Pure physics core.** `state`, `physics`, `integrators`, `presets`, `collisions`, `camera` and `trails` never import Pygame. The headless study and the tests reuse exactly the code the app runs.
@@ -152,9 +194,12 @@ tests/test_physics.py       vectorised == loop, total force = 0, hand-computed f
 tests/test_integrators.py   momentum conserved (all), L conserved exactly (symplectic),
                             convergence order 1 / 1 / 2 / 4
 tests/test_presets.py       CoM frame for every preset; figure-eight returns to its start after one period
-tests/test_collisions.py    mass and momentum conservation, merge threshold, purity
+tests/test_collisions.py    mass and momentum conservation, merge threshold, purity,
+                            sweep-and-prune == all-pairs
 tests/test_camera.py        world <-> screen round trip, y-axis up, zoom keeps the cursor point fixed, pan
 tests/test_trails.py        ring-buffer order, NaN history for new bodies, column removal
+tests/test_barnes_hut.py    tree invariants (mass sums, bodies in boxes), theta = 0 == direct sum,
+                            error < 1.5 % at theta = 0.5, error ~ theta^2 scaling
 ```
 
 ## Project structure
@@ -170,13 +215,16 @@ nbody/
   collisions.py              momentum-conserving merges
   camera.py                  world <-> screen, zoom about cursor, pan
   trails.py                  ring-buffer trail history
-analysis/integrator_study.py headless study -> figures/
+  barnes_hut.py              quadtree + vectorised Barnes–Hut forces
+analysis/integrator_study.py    integrator study -> figures/
+analysis/barnes_hut_benchmark.py Barnes–Hut scaling + accuracy -> figures/
 tests/                       pytest suite
 ```
 
 ## Future work
 
-- **Barnes–Hut tree** for O(N log N) forces, benchmarked against the direct sum.
+- Quadrupole moments in the Barnes–Hut nodes (error ~θ³ at little extra cost), and rebuilding the tree less often than every force evaluation.
+- A capture criterion for collisions (merge only if the pair is gravitationally bound) to remove the sticky-particle artefact.
 - Force caching in Velocity Verlet (1 evaluation per step).
 - Adaptive or individual timesteps, so close encounters get small steps and everything else large ones.
 - Higher-order symplectic integrators (Yoshida 4th order) to complete the work–precision picture.
@@ -186,4 +234,5 @@ tests/                       pytest suite
 - C. Moore, *Braids in classical dynamics*, Phys. Rev. Lett. 70 (1993).
 - A. Chenciner & R. Montgomery, *A remarkable periodic solution of the three-body problem in the case of equal masses*, Annals of Mathematics 152 (2000).
 - E. Hairer, C. Lubich & G. Wanner, *Geometric Numerical Integration*, Springer (2006).
+- J. Barnes & P. Hut, *A hierarchical O(N log N) force-calculation algorithm*, Nature 324 (1986).
 - H. C. Plummer, *On the problem of distribution in globular star clusters*, MNRAS 71 (1911).

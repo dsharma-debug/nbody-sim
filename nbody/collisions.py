@@ -10,6 +10,25 @@ def physical_radius(mass):
     return RADIUS_K * np.cbrt(mass)
 
 
+def candidate_pairs(x, window):                                  # STEP 13c
+    """All pairs (i, j), i < j, with |x_i - x_j| < window ("sweep and prune").
+
+    Sort by x; for each body the partners are the next few bodies in sorted
+    order, up to x + window (found with searchsorted). Cost O(N log N + pairs)
+    instead of O(N^2) for any spread-out system.
+    """
+    n = len(x)
+    order = np.argsort(x, kind="stable")
+    xs = x[order]
+    end = np.searchsorted(xs, xs + window, side="left")           # exclusive window end
+    count = np.maximum(end - np.arange(n) - 1, 0)                  # partners after each body
+    a = np.repeat(np.arange(n), count)
+    first = np.repeat(np.cumsum(count) - count, count)
+    b = a + 1 + (np.arange(count.sum()) - first)
+    i, j = order[a], order[b]
+    return np.minimum(i, j), np.maximum(i, j)
+
+
 def merge_collisions(pos, vel, mass):
     """Merge every pair of touching bodies: |x_i - x_j| < R_i + R_j.
 
@@ -27,13 +46,17 @@ def merge_collisions(pos, vel, mass):
     keep = np.ones(n, dtype=bool)
     if n < 2:
         return pos, vel, mass, keep
-    r = pos[np.newaxis, :, :] - pos[:, np.newaxis, :]
-    dist2 = np.sum(r**2, axis=-1)                                  # (N, N)
     reach = physical_radius(mass)
-    touching = dist2 < (reach[:, np.newaxis] + reach[np.newaxis, :])**2
-    i_idx, j_idx = np.nonzero(np.triu(touching, k=1))              # pairs with i < j
+    # STEP 13c: was an O(N^2) distance matrix. Sweep and prune instead: only pairs
+    # whose x-coordinates are within 2 * max radius can touch, so test only those.
+    i_idx, j_idx = candidate_pairs(pos[:, 0], 2 * reach.max())
+    d = pos[j_idx] - pos[i_idx]
+    touching = np.sum(d**2, axis=1) < (reach[i_idx] + reach[j_idx])**2
+    i_idx, j_idx = i_idx[touching], j_idx[touching]
     if len(i_idx) == 0:
         return pos, vel, mass, keep                                # common case: nothing to do
+    first = np.lexsort((j_idx, i_idx))                             # same order as the old
+    i_idx, j_idx = i_idx[first], j_idx[first]                      # triu scan: by i, then j
     pos, vel, mass = pos.copy(), vel.copy(), mass.copy()           # stay a pure function
     for i, j in zip(i_idx, j_idx):
         if not (keep[i] and keep[j]):

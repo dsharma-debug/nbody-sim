@@ -1,10 +1,13 @@
+from functools import partial                                     # STEP 13c
+
 import numpy as np
 import pygame
 
+from nbody.barnes_hut import accelerations_bh                     # STEP 13c
 from nbody.camera import Camera
 from nbody.collisions import merge_collisions, physical_radius    # STEP 10
 from nbody.integrators import INTEGRATORS                         # STEP 9: was "euler"
-from nbody.physics import angular_momentum, momentum, total_energy  # STEP 8
+from nbody.physics import accelerations, angular_momentum, momentum, total_energy  # STEP 8
 from nbody.presets import PRESETS                                 # STEP 10
 from nbody.state import SimState
 from nbody.trails import Trails                                    # STEP 7
@@ -27,14 +30,19 @@ HELP_COLOR = (120, 120, 150)   # STEP 7
 HELP_LINES = [                 # STEP 10: two lines now (was HELP_TEXT)
     "Space: pause   N: step   R: reset   Up/Down: speed   I: integrator   "
     "T: trails   C: clear trails   Esc: quit",
-    "1-4: scenarios   Left-drag: add body   Mouse wheel: zoom   Right-drag or WASD: pan",
+    "1-5: scenarios   B: Barnes-Hut on/off   Left-drag: add body   Wheel: zoom   "
+    "Right-drag or WASD: pan",
 ]
 DEFAULT_INTEGRATOR = 2      # STEP 9: index into INTEGRATORS (2 = Velocity Verlet)
 DEFAULT_PRESET = 1          # STEP 10: index into PRESETS (1 = Sun + planets)
 ZOOM_STEP = 1.1             # STEP 10: zoom factor per mouse-wheel notch
 PAN_SPEED = 600.0           # STEP 10: WASD pan speed, pixels per real second
-PRESET_KEYS = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2, pygame.K_4: 3}  # STEP 10
+PRESET_KEYS = {pygame.K_1: 0, pygame.K_2: 1, pygame.K_3: 2, pygame.K_4: 3,
+               pygame.K_5: 4}  # STEP 10, key 5 added in STEP 13c
 AA_TRAIL_LIMIT = 50         # STEP 10: smooth trails only up to this many bodies
+BH_THETA = 0.5              # STEP 13c: Barnes-Hut opening angle (~1% force error)
+BIG_N = 500                 # STEP 13c: above this, no trails and throttled E/L
+DIAG_EVERY = 15             # STEP 13c: for big N, recompute E and L every 15 frames
 
 
 def body_radius(mass):                                             # STEP 6
@@ -70,6 +78,9 @@ class App:
         self.show_trails = True             # STEP 7
         self.set_integrator(DEFAULT_INTEGRATOR)  # STEP 9
         self.preset_index = DEFAULT_PRESET  # STEP 10
+        self.use_bh = False                 # STEP 13c: B key toggles Barnes-Hut forces
+        self.frame_count = 0                # STEP 13c: for throttling the HUD diagnostics
+        self.diag_cache = []                # STEP 13c
         self.load_scenario()                # STEP 5
 
     def set_integrator(self, index):                               # STEP 9 (new method)
@@ -78,7 +89,7 @@ class App:
         self.integrator_name, self.integrator = INTEGRATORS[self.integrator_index]
 
     def load_scenario(self):                                       # STEP 5, rewritten STEP 10
-        """Load the current preset from scratch. Used at startup, on R and on 1-4."""
+        """Load the current preset from scratch. Used at startup, on R and on 1-5."""
         name, build, scale = PRESETS[self.preset_index]
         self.preset_name = name
         self.state.clear()                                # also resets time to 0
@@ -117,7 +128,7 @@ class App:
                     self.paused = not self.paused
                 elif event.key == pygame.K_r:
                     self.load_scenario()
-                elif event.key in PRESET_KEYS:                     # STEP 10: 1-4 pick a scenario
+                elif event.key in PRESET_KEYS:                     # STEP 10: 1-5 pick a scenario
                     self.preset_index = PRESET_KEYS[event.key]
                     self.load_scenario()
                 elif event.key == pygame.K_UP:
@@ -130,6 +141,9 @@ class App:
                     self.show_trails = not self.show_trails
                 elif event.key == pygame.K_c:                      # STEP 7
                     self.trails.clear()
+                elif event.key == pygame.K_b:                      # STEP 13c: force method
+                    self.use_bh = not self.use_bh
+                    self.reset_baselines()  # new force law: measure drift from here
                 elif event.key == pygame.K_i:                      # STEP 9: cycle integrator
                     self.set_integrator(self.integrator_index + 1)
                     self.reset_baselines()  # measure the NEW method's drift from this moment
@@ -169,7 +183,8 @@ class App:
 
     def step_physics(self):
         s = self.state
-        s.pos, s.vel = self.integrator(s.pos, s.vel, s.mass, PHYSICS_DT)  # STEP 9
+        accel = partial(accelerations_bh, theta=BH_THETA) if self.use_bh else accelerations
+        s.pos, s.vel = self.integrator(s.pos, s.vel, s.mass, PHYSICS_DT, accel=accel)  # STEP 13c
         s.time += PHYSICS_DT
         pos, vel, mass, keep = merge_collisions(s.pos, s.vel, s.mass)      # STEP 10
         if not keep.all():
@@ -182,6 +197,7 @@ class App:
             self.trails.record(s.pos)
 
     def draw(self):
+        self.frame_count += 1                                      # STEP 13c
         self.screen.fill(BG_COLOR)
         self.draw_trails()                                         # STEP 7: under the bodies
         self.draw_bodies()
@@ -190,7 +206,7 @@ class App:
         pygame.display.flip()
 
     def draw_trails(self):                                         # STEP 7 (new method)
-        if not self.show_trails or self.trails.count < 2:
+        if not self.show_trails or self.trails.count < 2 or self.state.n > BIG_N:  # STEP 13c
             return
         pts = self.camera.world_to_screen(self.trails.ordered())   # (T, N, 2) pixels, one call
         # STEP 10: anti-aliased lines look nicer but cost ~2.3x more; above
@@ -208,9 +224,28 @@ class App:
             f"Scenario: {self.preset_name}",                       # STEP 10
             f"Bodies: {self.state.n}    merges: {self.merges}",    # STEP 10: merges added
             f"Integrator: {self.integrator_name}",
+            "Forces: " + (f"Barnes-Hut (theta = {BH_THETA})" if self.use_bh
+                          else "direct sum O(N^2)"),               # STEP 13c
             f"dt: {PHYSICS_DT:g}    speed: x{self.time_scale / TIME_SCALE:g}",
             f"t = {self.state.time:.0f}    zoom: {self.camera.scale:.2f} px/unit",  # STEP 10
         ]
+        # STEP 13c: E and L are O(N^2) to compute; for big N refresh them every
+        # DIAG_EVERY frames instead of every frame.
+        if self.state.n <= BIG_N or not self.diag_cache or self.frame_count % DIAG_EVERY == 0:
+            self.diag_cache = self.conservation_lines()
+        lines += self.diag_cache
+        if self.state.n > BIG_N:
+            lines.append(f"N > {BIG_N}: trails off, E/L refreshed every {DIAG_EVERY} frames")
+        if self.paused:
+            lines.append("PAUSED")
+        for i, text in enumerate(lines):
+            self.screen.blit(self.font.render(text, True, HUD_COLOR), (10, 10 + 20 * i))
+        for i, text in enumerate(HELP_LINES):                      # STEP 10: two help lines
+            y = HEIGHT - 26 - 20 * (len(HELP_LINES) - 1 - i)
+            self.screen.blit(self.font.render(text, True, HELP_COLOR), (10, y))
+
+    def conservation_lines(self):                                  # STEP 13c: moved out of draw_hud
+        """HUD text for energy, angular momentum and momentum drift (Step 8 + 10 logic)."""
         s = self.state                                             # STEP 8: conservation checks
         energy = total_energy(s.pos, s.vel, s.mass)
         p = momentum(s.vel, s.mass)
@@ -224,18 +259,11 @@ class App:
             ang_text = f"Ang. mom.: {ang:+.2e}  (exactly 0 in theory)"
         else:
             ang_text = f"Ang. mom. error: {relative_change(ang, self.ang_mom0)}"
-        lines += [
+        return [
             f"Energy error: {relative_change(energy, self.energy0)}",
             ang_text,
             f"|P|: {np.hypot(p[0], p[1]):.2e}",
         ]
-        if self.paused:
-            lines.append("PAUSED")
-        for i, text in enumerate(lines):
-            self.screen.blit(self.font.render(text, True, HUD_COLOR), (10, 10 + 20 * i))
-        for i, text in enumerate(HELP_LINES):                      # STEP 10: two help lines
-            y = HEIGHT - 26 - 20 * (len(HELP_LINES) - 1 - i)
-            self.screen.blit(self.font.render(text, True, HELP_COLOR), (10, y))
 
     def draw_bodies(self):
         screen_pos = self.camera.world_to_screen(self.state.pos)

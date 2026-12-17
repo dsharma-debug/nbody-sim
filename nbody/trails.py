@@ -32,8 +32,13 @@ class Trails:
         self.count = min(self.count + 1, self.length)
 
     def remove(self, keep):                                        # STEP 10
-        """Drop the trails of merged-away bodies. keep: bool mask over current bodies."""
-        self.buf = self.buf[:, keep]
+        """Drop the trails of merged-away bodies. keep: bool mask over current bodies.
+
+        The buffer can have FEWER columns than there are bodies: before the first
+        snapshot, or right after a body was placed. Columns always belong to the
+        first bodies (new ones are appended at the end), so mask just those.
+        """
+        self.buf = self.buf[:, keep[:self.buf.shape[1]]]          # STEP 13c bug fix
 
     def ordered(self):
         """Recorded snapshots, oldest first: shape (count, N, 2)."""

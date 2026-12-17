@@ -40,3 +40,35 @@ def test_inputs_not_modified():
     mass = np.array([1.0, 1.0])
     merge_collisions(pos, vel, mass)
     np.testing.assert_array_equal(pos, [[0.0, 0.0], [0.1, 0.0]])
+
+
+# ---------------------------------------------------------------- STEP 13c
+
+from nbody.collisions import candidate_pairs     # noqa: E402
+
+
+def test_candidate_pairs_match_brute_force():
+    rng = np.random.default_rng(4)
+    x = rng.uniform(0, 100, 400)
+    i, j = candidate_pairs(x, window=1.5)
+    got = set(zip(i.tolist(), j.tolist()))
+    want = {(a, b) for a in range(400) for b in range(a + 1, 400) if abs(x[a] - x[b]) < 1.5}
+    assert got == want
+
+
+def test_sweep_and_prune_merges_same_as_all_pairs():
+    # Dense random cluster with many touching pairs: compare with an O(N^2) reference.
+    rng = np.random.default_rng(5)
+    pos = rng.uniform(-20, 20, size=(300, 2))
+    vel = rng.normal(size=(300, 2))
+    mass = rng.uniform(1, 30, size=300)
+    reach = physical_radius(mass)
+    keep_ref = np.ones(300, dtype=bool)
+    for a in range(300):                                     # reference: scan i < j in order
+        for b in range(a + 1, 300):
+            if keep_ref[a] and keep_ref[b] and \
+                    np.sum((pos[a] - pos[b])**2) < (reach[a] + reach[b])**2:
+                keep_ref[b] = False
+    keep = merge_collisions(pos, vel, mass)[3]
+    assert (~keep).sum() > 10                                # the test really exercises merges
+    np.testing.assert_array_equal(keep, keep_ref)
